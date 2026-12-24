@@ -5,15 +5,30 @@
 #include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <wchar.h>
 
-#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "UserCpuSliders", __VA_ARGS__)
+// Messages go to Logcat and to Download/usercpu_log.txt
+static void LOG(const char *fmt, ...) {
+    char msg[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    __android_log_print(ANDROID_LOG_INFO, "UserCpuSliders", "%s", msg);
+
+    FILE *f = fopen("/sdcard/Download/usercpu_log.txt", "a");
+    if (!f) return;
+    fprintf(f, "%s\n", msg);
+    fclose(f);
+}
 #define SYM_INDEX "_Z21AI_GetPlayerTuneIndexPK7AI_TEAM"
 #define SYM_HUMAN "_Z34Cch_DetermineIsTeamHumanControlledP7AI_TEAM5_bool"
 
@@ -119,14 +134,47 @@ static int add_game_sliders(void *game) {
     return 0;
 }
 
+// Turn the Credits button (main menu > Options) into Game Sliders.
+// Each menu item holds up to 64 sub-buttons from +0x30, 0x38 bytes apart:
+// text id at +0, target menu at +8.
+#define SUB_FIRST 0x30
+#define SUB_SIZE 0x38
+#define SUB_COUNT 64
+#define TEXT_GAME_SLIDERS 0xEF6FC69Au
+
+static int credits_to_sliders(void *game) {
+    uint8_t *menu = dlsym(game, "SlideOnNav_MainMenu");
+    void *credits = dlsym(game, "CreditsMenu");
+    void *sliders = dlsym(game, "GameSliderMenu_Main");
+    if (!menu || !credits || !sliders) return 0;
+
+    uint8_t *items = *(uint8_t **)(menu + MENU_ITEMS);
+    int32_t count = *(int32_t *)(menu + MENU_COUNT);
+    if (!items || count < 1 || count > 16) return 0;
+
+    int changed = 0;
+    for (int i = 0; i < count; i++) {
+        for (int j = 0; j < SUB_COUNT; j++) {
+            uint8_t *sub = items + i * ITEM_SIZE + SUB_FIRST + j * SUB_SIZE;
+            if (*(void **)(sub + 8) != credits) continue;
+            *(uint32_t *)sub = TEXT_GAME_SLIDERS;
+            *(void **)(sub + 8) = sliders;
+            changed++;
+        }
+    }
+    return changed;
+}
+
 __attribute__((constructor)) static void init(void) {
-    LOG("mod started, version 3");
+    LOG("mod started, version 6");
     void *game = dlopen("libnba2k20_clean_opt.so", RTLD_NOW);
     if (!game) game = dlopen("libnba_clean_opt.so", RTLD_NOW);
     if (!game) { LOG("could not load the game library"); return; }
     is_human = (is_human_fn)dlsym(game, SYM_HUMAN);
     if (!is_human) { LOG("team check not found"); return; }
     LOG("Game Sliders in Options: %s", add_game_sliders(game) ? "added" : "FAILED");
+
+    LOG("Credits button changed: %d", credits_to_sliders(game));
 
     struct hook idx = {SYM_INDEX, (void *)tune_index, 0};
     dl_iterate_phdr(patch, &idx);
