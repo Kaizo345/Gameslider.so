@@ -1,0 +1,102 @@
+// Separate User / CPU gameplay sliders for NBA 2K20 (arm64-v8a).
+// Slider set 0 = User team, slider set 1 = CPU team.
+#define _GNU_SOURCE
+#include <android/log.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <link.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <wchar.h>
+
+#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "UserCpuSliders", __VA_ARGS__)
+#define SYM_INDEX "_Z21AI_GetPlayerTuneIndexPK7AI_TEAM"
+#define SYM_HUMAN "_Z34Cch_DetermineIsTeamHumanControlledP7AI_TEAM5_bool"
+
+typedef bool (*is_human_fn)(const void *team, bool check_lock);
+static is_human_fn is_human;
+
+#define SYM_SUB_CRC "_Z19Menu_SetSubPageTextP16PROCESS_INSTANCE10string_crc"
+#define SYM_SUB_CB "_Z19Menu_SetSubPageTextP16PROCESS_INSTANCEPFvP8GAMETEXTlEl"
+#define SYM_DRAW "_ZN8GAMETEXT72DrawVar_DONT_EVEN_THINK_ABOUT_CALLING_THIS_OR_I_WILL_CHOP_YOUR_HANDS_OFFEPKwP8VCVALIST"
+
+// Page labels: the slider menu passes one of two text ids, one per set.
+typedef struct { int32_t pos, count; void *args; void *extra; } text_args;
+static void (*draw_text)(void *gametext, const wchar_t *text, text_args *args);
+static void (*set_sub_cb)(void *proc, void (*cb)(void *, long), long data);
+static void (*set_sub_crc)(void *proc, uint32_t crc);
+
+static void draw_label(void *gametext, long set) {
+    text_args none = {0, 0, 0, 0};
+    draw_text(gametext, set == 0 ? L"User Sliders" : L"CPU Sliders", &none);
+}
+
+static void sub_page_text(void *proc, uint32_t crc) {
+    if (crc == 0xB8434C55u) set_sub_cb(proc, draw_label, 0);
+    else if (crc == 0x2B6316FDu) set_sub_cb(proc, draw_label, 1);
+    else set_sub_crc(proc, crc);
+}
+
+static int tune_index(const void *team) {
+    if (!team) return 1;
+    return is_human(team, false) ? 0 : 1;
+}
+
+// Repoint the game's GOT slots for one function.
+struct hook { const char *name; void *fn; int count; };
+static int patch(struct dl_phdr_info *info, size_t size, void *out) {
+    (void)size;
+    struct hook *h = out;
+    if (!info->dlpi_name || !strstr(info->dlpi_name, "libnba")) return 0;
+    const ElfW(Dyn) *dyn = 0;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC)
+            dyn = (const void *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+    if (!dyn) return 0;
+
+    const ElfW(Sym) *sym = 0; const char *str = 0;
+    const ElfW(Rela) *rel = 0; size_t relsz = 0;
+    for (; dyn->d_tag != DT_NULL; dyn++) {
+        uintptr_t p = dyn->d_un.d_ptr;
+        if (p < info->dlpi_addr) p += info->dlpi_addr;
+        if (dyn->d_tag == DT_SYMTAB) sym = (const void *)p;
+        else if (dyn->d_tag == DT_STRTAB) str = (const void *)p;
+        else if (dyn->d_tag == DT_JMPREL) rel = (const void *)p;
+        else if (dyn->d_tag == DT_PLTRELSZ) relsz = dyn->d_un.d_val;
+    }
+    if (!sym || !str || !rel) return 0;
+
+    long page = sysconf(_SC_PAGESIZE);
+    for (size_t i = 0; i < relsz / sizeof(*rel); i++) {
+        if (strcmp(str + sym[ELF64_R_SYM(rel[i].r_info)].st_name, h->name)) continue;
+        void **slot = (void **)(info->dlpi_addr + rel[i].r_offset);
+        void *start = (void *)((uintptr_t)slot & ~((uintptr_t)page - 1));
+        if (mprotect(start, page, PROT_READ | PROT_WRITE)) return 0;
+        *slot = h->fn;
+        h->count++;
+    }
+    return 0;
+}
+
+__attribute__((constructor)) static void init(void) {
+    void *game = dlopen("libnba2k20_clean_opt.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!game) game = dlopen("libnba_clean_opt.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!game) { LOG("game library not loaded yet"); return; }
+    is_human = (is_human_fn)dlsym(game, SYM_HUMAN);
+    if (!is_human) { LOG("team check not found"); return; }
+    struct hook idx = {SYM_INDEX, (void *)tune_index, 0};
+    dl_iterate_phdr(patch, &idx);
+    LOG("team hook: %d slot(s)", idx.count);
+
+    draw_text = dlsym(game, SYM_DRAW);
+    set_sub_cb = dlsym(game, SYM_SUB_CB);
+    set_sub_crc = dlsym(game, SYM_SUB_CRC);
+    if (draw_text && set_sub_cb && set_sub_crc) {
+        struct hook lbl = {SYM_SUB_CRC, (void *)sub_page_text, 0};
+        dl_iterate_phdr(patch, &lbl);
+        LOG("label hook: %d slot(s)", lbl.count);
+    }
+}
