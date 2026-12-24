@@ -35,8 +35,8 @@ static void LOG(const char *fmt, ...) {
 typedef bool (*is_human_fn)(const void *team, bool check_lock);
 static is_human_fn is_human;
 
-#define SYM_SUB_CRC "_Z19Menu_SetSubPageTextP16PROCESS_INSTANCE10string_crc"
-#define SYM_SUB_CB "_Z19Menu_SetSubPageTextP16PROCESS_INSTANCEPFvP8GAMETEXTlEl"
+#define SYM_SUB_CRC "_Z16Menu_SetPageTextP16PROCESS_INSTANCE10string_crc"
+#define SYM_SUB_CB "_Z16Menu_SetPageTextP16PROCESS_INSTANCEPFvP8GAMETEXTlEl"
 #define SYM_DRAW "_ZN8GAMETEXT72DrawVar_DONT_EVEN_THINK_ABOUT_CALLING_THIS_OR_I_WILL_CHOP_YOUR_HANDS_OFFEPKwP8VCVALIST"
 
 // Page labels: the slider menu passes one of two text ids, one per set.
@@ -212,7 +212,7 @@ static int hook_next_button(void *game) {
 }
 
 __attribute__((constructor)) static void init(void) {
-    LOG("mod started, version 7");
+    LOG("mod started, version 8");
     void *game = dlopen("libnba2k20_clean_opt.so", RTLD_NOW);
     if (!game) game = dlopen("libnba_clean_opt.so", RTLD_NOW);
     if (!game) { LOG("could not load the game library"); return; }
