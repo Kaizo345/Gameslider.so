@@ -165,8 +165,54 @@ static int credits_to_sliders(void *game) {
     return changed;
 }
 
+// Next / Previous walk through all User pages, then all CPU pages.
+// Offsets are for this exact libnba2k20_clean_opt.so build.
+#define OFF_MENU 0x29925c8      /* GameSliderMenu_Main */
+#define OFF_PAGE 0x2993908      /* int page, int page count */
+#define OFF_NEXT 0x19473f0
+#define OFF_PREV 0x194743c
+#define OFF_TOGGLE 0x1947364
+#define OFF_NEXT_SLOT 0x257f708
+#define OFF_PREV_SLOT 0x257f738
+
+typedef void (*button_fn)(void *proc);
+static button_fn game_next, game_prev, game_toggle;
+static int (*get_set)(void);
+static const int32_t *page;
+
+static void turn_page(void *proc, button_fn move, int edge) {
+    int set = get_set();
+    int want = page[0] == edge ? !set : set;
+    move(proc);                 /* the game resets to set 0 here */
+    if (get_set() != want) game_toggle(proc);
+}
+static void next_page(void *proc) { turn_page(proc, game_next, page[1] - 1); }
+static void prev_page(void *proc) { turn_page(proc, game_prev, 0); }
+
+static int swap_pointer(uintptr_t at, button_fn expected, button_fn replacement) {
+    void **slot = (void **)at;
+    if (*slot != (void *)expected) return 0;   /* different build: leave it */
+    long size = sysconf(_SC_PAGESIZE);
+    if (mprotect((void *)(at & ~((uintptr_t)size - 1)), size, PROT_READ | PROT_WRITE)) return 0;
+    *slot = (void *)replacement;
+    return 1;
+}
+
+static int hook_next_button(void *game) {
+    uint8_t *menu = dlsym(game, "GameSliderMenu_Main");
+    get_set = dlsym(game, "_Z17TuneData_GetIndexv");
+    if (!menu || !get_set) return 0;
+    uintptr_t base = (uintptr_t)menu - OFF_MENU;
+    page = (const int32_t *)(base + OFF_PAGE);
+    game_next = (button_fn)(base + OFF_NEXT);
+    game_prev = (button_fn)(base + OFF_PREV);
+    game_toggle = (button_fn)(base + OFF_TOGGLE);
+    return swap_pointer(base + OFF_NEXT_SLOT, game_next, next_page) +
+           swap_pointer(base + OFF_PREV_SLOT, game_prev, prev_page);
+}
+
 __attribute__((constructor)) static void init(void) {
-    LOG("mod started, version 6");
+    LOG("mod started, version 7");
     void *game = dlopen("libnba2k20_clean_opt.so", RTLD_NOW);
     if (!game) game = dlopen("libnba_clean_opt.so", RTLD_NOW);
     if (!game) { LOG("could not load the game library"); return; }
@@ -175,6 +221,8 @@ __attribute__((constructor)) static void init(void) {
     LOG("Game Sliders in Options: %s", add_game_sliders(game) ? "added" : "FAILED");
 
     LOG("Credits button changed: %d", credits_to_sliders(game));
+
+    LOG("Next/Previous buttons hooked: %d", hook_next_button(game));
 
     struct hook idx = {SYM_INDEX, (void *)tune_index, 0};
     dl_iterate_phdr(patch, &idx);
