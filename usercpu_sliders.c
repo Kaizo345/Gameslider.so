@@ -7,6 +7,7 @@
 #include <link.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -81,12 +82,51 @@ static int patch(struct dl_phdr_info *info, size_t size, void *out) {
     return 0;
 }
 
+// Add the game's own "Game Sliders" entry to the end of 2KNav Options.
+// Menu layout: item list pointer at +0x58, item count at +0xB0.
+#define MENU_ITEMS 0x58
+#define MENU_COUNT 0xB0
+#define ITEM_SIZE 0xEA8
+#define ITEM_TARGET 0x28
+
+static int add_game_sliders(void *game) {
+    uint8_t *options = dlsym(game, "SlideOnNav_OptionsMenu");
+    uint8_t *mynba = dlsym(game, "SlideOnNav_MyNBAMenu");
+    void *sliders = dlsym(game, "GameSliderMenu_Main");
+    if (!options || !mynba || !sliders) return 0;
+
+    uint8_t *items = *(uint8_t **)(options + MENU_ITEMS);
+    int32_t count = *(int32_t *)(options + MENU_COUNT);
+    uint8_t *source = *(uint8_t **)(mynba + MENU_ITEMS);
+    int32_t source_count = *(int32_t *)(mynba + MENU_COUNT);
+    if (!items || !source || count < 1 || count > 16 || source_count < 1 || source_count > 16)
+        return 0;
+
+    for (int i = 0; i < count; i++)
+        if (*(void **)(items + i * ITEM_SIZE + ITEM_TARGET) == sliders) return 1;
+
+    for (int i = 0; i < source_count; i++) {
+        uint8_t *item = source + i * ITEM_SIZE;
+        if (*(void **)(item + ITEM_TARGET) != sliders) continue;
+        uint8_t *list = malloc((size_t)(count + 1) * ITEM_SIZE);
+        if (!list) return 0;
+        memcpy(list, items, (size_t)count * ITEM_SIZE);
+        memcpy(list + count * ITEM_SIZE, item, ITEM_SIZE);
+        *(uint8_t **)(options + MENU_ITEMS) = list;
+        *(int32_t *)(options + MENU_COUNT) = count + 1;
+        return 1;
+    }
+    return 0;
+}
+
 __attribute__((constructor)) static void init(void) {
     void *game = dlopen("libnba2k20_clean_opt.so", RTLD_NOW | RTLD_NOLOAD);
     if (!game) game = dlopen("libnba_clean_opt.so", RTLD_NOW | RTLD_NOLOAD);
     if (!game) { LOG("game library not loaded yet"); return; }
     is_human = (is_human_fn)dlsym(game, SYM_HUMAN);
     if (!is_human) { LOG("team check not found"); return; }
+    LOG("Game Sliders in Options: %s", add_game_sliders(game) ? "added" : "FAILED");
+
     struct hook idx = {SYM_INDEX, (void *)tune_index, 0};
     dl_iterate_phdr(patch, &idx);
     LOG("team hook: %d slot(s)", idx.count);
