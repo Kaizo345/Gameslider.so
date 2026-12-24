@@ -36,13 +36,13 @@ typedef bool (*is_human_fn)(const void *team, bool check_lock);
 static is_human_fn is_human;
 
 #define SYM_SUB_CRC "_Z16Menu_SetPageTextP16PROCESS_INSTANCE10string_crc"
-#define SYM_SUB_CB "_Z16Menu_SetPageTextP16PROCESS_INSTANCEPFvP8GAMETEXTlEl"
+#define SYM_SUB_CB "_Z21Menu_SetMenuTitleTextP16PROCESS_INSTANCEPFvP8GAMETEXTlEl"
 #define SYM_DRAW "_ZN8GAMETEXT72DrawVar_DONT_EVEN_THINK_ABOUT_CALLING_THIS_OR_I_WILL_CHOP_YOUR_HANDS_OFFEPKwP8VCVALIST"
 
 // Page labels: the slider menu passes one of two text ids, one per set.
 typedef struct { int32_t pos, count; void *args; void *extra; } text_args;
 static void (*draw_text)(void *gametext, const wchar_t *text, text_args *args);
-static void (*set_sub_cb)(void *proc, void (*cb)(void *, long), long data);
+static void (*set_title_cb)(void *proc, void (*cb)(void *, long), long data);
 static void (*set_sub_crc)(void *proc, uint32_t crc);
 
 static void draw_label(void *gametext, long set) {
@@ -50,10 +50,11 @@ static void draw_label(void *gametext, long set) {
     draw_text(gametext, set == 0 ? L"User Sliders" : L"CPU Sliders", &none);
 }
 
+// The slider screen reports which set is showing: rename the top title to match.
 static void sub_page_text(void *proc, uint32_t crc) {
-    if (crc == 0xB8434C55u) set_sub_cb(proc, draw_label, 0);
-    else if (crc == 0x2B6316FDu) set_sub_cb(proc, draw_label, 1);
-    else set_sub_crc(proc, crc);
+    set_sub_crc(proc, crc);
+    if (crc == 0xB8434C55u) { LOG("showing set 0 (User)"); set_title_cb(proc, draw_label, 0); }
+    else if (crc == 0x2B6316FDu) { LOG("showing set 1 (CPU)"); set_title_cb(proc, draw_label, 1); }
 }
 
 static int tune_index(const void *team) {
@@ -212,7 +213,7 @@ static int hook_next_button(void *game) {
 }
 
 __attribute__((constructor)) static void init(void) {
-    LOG("mod started, version 8");
+    LOG("mod started, version 9");
     void *game = dlopen("libnba2k20_clean_opt.so", RTLD_NOW);
     if (!game) game = dlopen("libnba_clean_opt.so", RTLD_NOW);
     if (!game) { LOG("could not load the game library"); return; }
@@ -229,9 +230,9 @@ __attribute__((constructor)) static void init(void) {
     LOG("team hook: %d slot(s)", idx.count);
 
     draw_text = dlsym(game, SYM_DRAW);
-    set_sub_cb = dlsym(game, SYM_SUB_CB);
+    set_title_cb = dlsym(game, SYM_SUB_CB);
     set_sub_crc = dlsym(game, SYM_SUB_CRC);
-    if (draw_text && set_sub_cb && set_sub_crc) {
+    if (draw_text && set_title_cb && set_sub_crc) {
         struct hook lbl = {SYM_SUB_CRC, (void *)sub_page_text, 0};
         dl_iterate_phdr(patch, &lbl);
         LOG("label hook: %d slot(s)", lbl.count);
