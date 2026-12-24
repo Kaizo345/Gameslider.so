@@ -120,9 +120,10 @@ static int add_game_sliders(void *game) {
 }
 
 __attribute__((constructor)) static void init(void) {
-    void *game = dlopen("libnba2k20_clean_opt.so", RTLD_NOW | RTLD_NOLOAD);
-    if (!game) game = dlopen("libnba_clean_opt.so", RTLD_NOW | RTLD_NOLOAD);
-    if (!game) { LOG("game library not loaded yet"); return; }
+    LOG("mod started, version 3");
+    void *game = dlopen("libnba2k20_clean_opt.so", RTLD_NOW);
+    if (!game) game = dlopen("libnba_clean_opt.so", RTLD_NOW);
+    if (!game) { LOG("could not load the game library"); return; }
     is_human = (is_human_fn)dlsym(game, SYM_HUMAN);
     if (!is_human) { LOG("team check not found"); return; }
     LOG("Game Sliders in Options: %s", add_game_sliders(game) ? "added" : "FAILED");
